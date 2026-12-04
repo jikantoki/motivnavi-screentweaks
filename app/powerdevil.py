@@ -17,6 +17,19 @@ BACKUP_PATH = CONFIG_PATH.with_name("powerdevilrc.motivnavi-screentweaks.bak")
 
 DEFAULT_MODE = "pc"
 
+# Plasma 6 の PowerDevil（PowerDevilProfileSettings.kcfg）が読むグループ名。
+# KConfig のグループ名は大文字・小文字を区別するので "SuspendAndShutDown" では読まれない。
+SUSPEND_GROUP = "SuspendAndShutdown"
+# 1.0.0 が誤って書き込んでいたグループ名。見つけたら正しいグループへ移す。
+WRONG_SUSPEND_GROUP = "SuspendAndShutDown"
+
+PROFILES = ("AC", "Battery", "LowBattery")
+
+# PowerDevil::PowerButtonAction の値
+ACTION_NONE = "0"
+ACTION_SLEEP = "1"
+ACTION_LOGOUT_DIALOG = "16"
+
 MODES = {
     "pc": {
         "id": "pc",
@@ -60,27 +73,29 @@ def build_settings(mode_id: str) -> list[tuple[tuple[str, ...], list[tuple[str, 
             ("TurnOffDisplayIdleTimeoutSec", "-1"),
             ("TurnOffDisplayWhenIdle", "false"),
         ]),
-        (("AC", "SuspendAndShutDown"), [
-            ("AutoSuspendAction", "0"),
-            ("LidAction", "0"),
-            ("PowerButtonAction", "16"),
+        (("AC", SUSPEND_GROUP), [
+            ("AutoSuspendAction", ACTION_NONE),
+            ("LidAction", ACTION_NONE),
+            ("PowerButtonAction", ACTION_LOGOUT_DIALOG),
         ]),
-        (("Battery", "Display"), [
-            ("DimDisplayIdleTimeoutSec", dim),
-            ("TurnOffDisplayIdleTimeoutSec", sleep),
-        ]),
-        (("Battery", "SuspendAndShutDown"), [
-            ("AutoSuspendIdleTimeoutSec", sleep),
-            ("PowerButtonAction", "16"),
-        ]),
-        (("LowBattery", "Display"), [
-            ("DimDisplayIdleTimeoutSec", dim),
-            ("TurnOffDisplayIdleTimeoutSec", sleep),
-        ]),
-        (("LowBattery", "SuspendAndShutDown"), [
-            ("AutoSuspendIdleTimeoutSec", sleep),
-            ("PowerButtonAction", "16"),
-        ]),
+    ] + [
+        entry
+        for profile in ("Battery", "LowBattery")
+        for entry in (
+            # 以前に「暗くしない／消さない／スリープしない」にしていた場合でも
+            # 確実に効くよう、有効化フラグとスリープ動作も明示的に書く。
+            ((profile, "Display"), [
+                ("DimDisplayWhenIdle", "true"),
+                ("DimDisplayIdleTimeoutSec", dim),
+                ("TurnOffDisplayWhenIdle", "true"),
+                ("TurnOffDisplayIdleTimeoutSec", sleep),
+            ]),
+            ((profile, SUSPEND_GROUP), [
+                ("AutoSuspendAction", ACTION_SLEEP),
+                ("AutoSuspendIdleTimeoutSec", sleep),
+                ("PowerButtonAction", ACTION_LOGOUT_DIALOG),
+            ]),
+        )
     ]
 
 
@@ -161,6 +176,28 @@ class KConfig:
             insert_at -= 1
         lines.insert(insert_at, f"{key}={value}")
 
+    def merge_group(self, old: tuple[str, ...], new: tuple[str, ...]) -> bool:
+        """old グループのキーを new へ移し（new 側に既にあるキーは new を優先）、old を消す。"""
+        old_lines = self._find(old)
+        if old_lines is None:
+            return False
+        new_lines = self._find(new)
+        if new_lines is None:
+            new_lines = []
+            self.sections.append((new, new_lines))
+        existing = {_key_of(l) for l in new_lines if _key_of(l)}
+        insert_at = len(new_lines)
+        while insert_at > 0 and not new_lines[insert_at - 1].strip():
+            insert_at -= 1
+        for line in old_lines:
+            key = _key_of(line)
+            if key and key not in existing:
+                new_lines.insert(insert_at, line.strip())
+                insert_at += 1
+                existing.add(key)
+        self.sections = [(g, l) for g, l in self.sections if g != old]
+        return True
+
     def dump(self) -> str:
         out: list[str] = []
         for group, lines in self.sections:
@@ -189,12 +226,11 @@ def read_config() -> KConfig:
 def detect_mode(cfg: KConfig | None = None) -> str | None:
     """現在の設定がどのモードに一致するかを返す。一致しなければ None。"""
     cfg = cfg or read_config()
-    for mode_id, mode in MODES.items():
-        ok = (
-            cfg.get(("Battery", "Display"), "DimDisplayIdleTimeoutSec") == str(mode["dim_sec"])
-            and cfg.get(("Battery", "SuspendAndShutDown"), "AutoSuspendIdleTimeoutSec") == str(mode["suspend_sec"])
-            and cfg.get(("AC", "Display"), "DimDisplayWhenIdle") == "false"
-            and cfg.get(("AC", "Display"), "TurnOffDisplayWhenIdle") == "false"
+    for mode_id in MODES:
+        ok = all(
+            cfg.get(group, key) == value
+            for group, pairs in build_settings(mode_id)
+            for key, value in pairs
         )
         if ok:
             return mode_id
@@ -207,7 +243,7 @@ def current_summary(cfg: KConfig | None = None) -> dict:
         "configPath": str(CONFIG_PATH),
         "exists": CONFIG_PATH.exists(),
         "batteryDimSec": cfg.get(("Battery", "Display"), "DimDisplayIdleTimeoutSec"),
-        "batterySuspendSec": cfg.get(("Battery", "SuspendAndShutDown"), "AutoSuspendIdleTimeoutSec"),
+        "batterySuspendSec": cfg.get(("Battery", SUSPEND_GROUP), "AutoSuspendIdleTimeoutSec"),
     }
 
 
@@ -216,6 +252,8 @@ def apply_mode(mode_id: str) -> dict:
         raise ValueError(f"unknown mode: {mode_id}")
 
     cfg = read_config()
+    for profile in PROFILES:
+        cfg.merge_group((profile, WRONG_SUSPEND_GROUP), (profile, SUSPEND_GROUP))
     for group, pairs in build_settings(mode_id):
         aliases = LEGACY_ALIASES.get(group, {})
         for key, value in pairs:
@@ -251,24 +289,34 @@ def apply_mode(mode_id: str) -> dict:
 
 
 def reload_powerdevil() -> bool:
-    """PowerDevil に設定を読み直させる。成功したら True。"""
+    """PowerDevil に設定を読み直させる。成功したら True。
+
+    Plasma 6 のシステム設定（電源管理 KCM）と同じく refreshStatus を呼ぶ。
+    refreshStatus は内部で reparseConfiguration を実行したうえで
+    現在のプロファイル（AC / Battery / LowBattery）を強制的に読み込み直す。
+    reparseConfiguration だけでは全体設定しか読み直されず、各プロファイルの
+    タイムアウトは反映されない。
+    """
     service = "org.kde.Solid.PowerManagement"
     path = "/org/kde/Solid/PowerManagement"
+    method = "refreshStatus"
     candidates = []
-    for qdbus in ("qdbus6", "qdbus-qt6", "qdbus"):
+    for qdbus in ("qdbus6", "qdbus-qt6", "/usr/lib/qt6/bin/qdbus", "qdbus"):
         if shutil.which(qdbus):
-            candidates.append([qdbus, service, path, f"{service}.reparseConfiguration"])
+            candidates.append([qdbus, service, path, f"{service}.{method}"])
             break
     if shutil.which("dbus-send"):
         candidates.append([
             "dbus-send", "--session", "--print-reply", f"--dest={service}",
-            path, f"{service}.reparseConfiguration",
+            path, f"{service}.{method}",
         ])
     if shutil.which("gdbus"):
         candidates.append([
             "gdbus", "call", "--session", "--dest", service,
-            "--object-path", path, "--method", f"{service}.reparseConfiguration",
+            "--object-path", path, "--method", f"{service}.{method}",
         ])
+    if shutil.which("busctl"):
+        candidates.append(["busctl", "--user", "call", service, path, service, method])
 
     for cmd in candidates:
         try:
@@ -276,12 +324,5 @@ def reload_powerdevil() -> bool:
         except (OSError, subprocess.TimeoutExpired):
             continue
         if r.returncode == 0:
-            # 状態の再評価も依頼しておく（失敗しても問題なし）
-            refresh = list(cmd)
-            refresh[-1] = refresh[-1].replace("reparseConfiguration", "refreshStatus")
-            try:
-                subprocess.run(refresh, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
             return True
     return False

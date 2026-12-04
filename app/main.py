@@ -31,7 +31,7 @@ import powerdevil  # noqa: E402
 
 APP_ID = "motivnavi-screentweaks"
 APP_TITLE = "スクリーン設定"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 WEB_DIR = Path(__file__).resolve().parent / "web"
 WINDOW_SIZE = (960, 680)
 

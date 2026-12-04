@@ -45,26 +45,36 @@ DimDisplayWhenIdle=false
 TurnOffDisplayIdleTimeoutSec=-1
 TurnOffDisplayWhenIdle=false
 
-[AC][SuspendAndShutDown]
+[AC][SuspendAndShutdown]
 AutoSuspendAction=0
 LidAction=0
 PowerButtonAction=16
 
 [Battery][Display]
+DimDisplayWhenIdle=true
 DimDisplayIdleTimeoutSec=<暗くなる秒数>
+TurnOffDisplayWhenIdle=true
 TurnOffDisplayIdleTimeoutSec=<スリープ秒数>
 
-[Battery][SuspendAndShutDown]
+[Battery][SuspendAndShutdown]
+AutoSuspendAction=1
 AutoSuspendIdleTimeoutSec=<スリープ秒数>
 PowerButtonAction=16
 
 [LowBattery][Display]
-DimDisplayIdleTimeoutSec=<暗くなる秒数>
-TurnOffDisplayIdleTimeoutSec=<スリープ秒数>
+（[Battery][Display] と同じ）
 
-[LowBattery][SuspendAndShutDown]
-AutoSuspendIdleTimeoutSec=<スリープ秒数>
-PowerButtonAction=16
+[LowBattery][SuspendAndShutdown]
+（[Battery][SuspendAndShutdown] と同じ）
 ```
 
 上記以外のグループやキーはそのまま残します。
+
+## 注意
+
+- グループ名は Plasma 6 の PowerDevil が読む `SuspendAndShutdown`（d は小文字）です。
+  1.0.0 は誤って `SuspendAndShutDown` に書き込んでいたため、スリープ設定が効いていませんでした。
+  1.0.1 以降はモード適用時に誤ったグループを正しいグループへ自動で移します。
+- 設定の反映は、システム設定と同じく D-Bus の `org.kde.Solid.PowerManagement.refreshStatus` で行います。
+- PowerDevil は「画面を消す」時間を最短 30 秒に切り上げます。カーナビモードでは画面消灯より先に
+  3 秒でスリープ（サスペンド）するため、実際の動作は「1 秒で暗く → 3 秒でスリープ」になります。
